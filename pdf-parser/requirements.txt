@@ -1,0 +1,6 @@
+pymupdf
+fastapi
+uvicorn[standard]
+python-multipart
+httpx
+mcp[cli]
