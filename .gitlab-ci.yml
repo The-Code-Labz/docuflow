@@ -1,0 +1,44 @@
+# .gitlab-ci.yml — Kaniko build & push to Docker Hub (uses DOCKERHUB_TOKEN, no --platform)
+
+image:
+  name: gcr.io/kaniko-project/executor:debug
+  entrypoint: [""]
+
+stages: [build]
+
+# Override any of these in GitLab → Settings → CI/CD → Variables
+variables:
+  DOCKERFILE: "Dockerfile"       # Path to your Dockerfile
+  CONTEXT: "."                   # Build context
+  CUSTOM_PLATFORM: ""            # e.g. "linux/amd64" or "linux/arm64"; leave blank to use runner's arch
+  CACHE_ENABLED: "false"         # "true" to enable Kaniko cache
+  CACHE_REPO: ""                 # Defaults to <image>/cache if empty and CACHE_ENABLED=true
+  BUILD_ARGS: ""                 # Comma-separated: KEY=VAL,FOO=bar
+
+# ── Merge Requests: build only (no push) ───────────────────────────────────────
+build_only_mr:
+  stage: build
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+  script:
+    - 'echo "👉 MR pipeline: build only (no push)"'
+    - 'PROJECT_LC=$(printf "%s" "$CI_PROJECT_NAME" | tr "[:upper:]" "[:lower:]"); if [ -n "${IMAGE_NAME:-}" ]; then IMAGE="$IMAGE_NAME"; else IMAGE="$DOCKERHUB_USERNAME/$PROJECT_LC"; fi; echo "IMAGE=$IMAGE"'
+    - 'PLATFORM_FLAG=""; [ -n "$CUSTOM_PLATFORM" ] && PLATFORM_FLAG="--custom-platform=$CUSTOM_PLATFORM" || true; echo "PLATFORM_FLAG=$PLATFORM_FLAG"'
+    - 'CACHE_FLAGS=""; if [ "${CACHE_ENABLED}" = "true" ]; then [ -n "$CACHE_REPO" ] || CACHE_REPO="$IMAGE/cache"; CACHE_FLAGS="--cache=true --cache-repo=$CACHE_REPO"; fi; echo "CACHE_FLAGS=$CACHE_FLAGS"'
+    - 'BA_FLAGS=""; if [ -n "${BUILD_ARGS:-}" ]; then OLDIFS="$IFS"; IFS=,; set -- $BUILD_ARGS; for kv in "$@"; do [ -n "$kv" ] && BA_FLAGS="$BA_FLAGS --build-arg $kv"; done; IFS="$OLDIFS"; fi; echo "BUILD_ARGS=$BA_FLAGS"'
+    - '/kaniko/executor --no-push --dockerfile "$DOCKERFILE" --context "$CONTEXT" $PLATFORM_FLAG $CACHE_FLAGS $BA_FLAGS'
+
+# ── Branch/Tags: build + push ─────────────────────────────────────────────────
+build_and_push:
+  stage: build
+  rules:
+    - if: '$CI_COMMIT_TAG'
+    - if: '$CI_COMMIT_BRANCH'
+  script:
+    - '[ -n "${DOCKER_AUTH_CONFIG:-}" ] || { [ -n "${DOCKERHUB_USERNAME:-}" ] && [ -n "${DOCKERHUB_TOKEN:-}" ] && mkdir -p /kaniko/.docker && printf "{\"auths\":{\"https://index.docker.io/v1/\":{\"username\":\"%s\",\"password\":\"%s\"}}}\n" "$DOCKERHUB_USERNAME" "$DOCKERHUB_TOKEN" > /kaniko/.docker/config.json || { echo "ERROR: Set DOCKER_AUTH_CONFIG or DOCKERHUB_USERNAME/DOCKERHUB_TOKEN"; exit 1; }; }'
+    - 'PROJECT_LC=$(printf "%s" "$CI_PROJECT_NAME" | tr "[:upper:]" "[:lower:]"); if [ -n "${IMAGE_NAME:-}" ]; then IMAGE="$IMAGE_NAME"; else IMAGE="$DOCKERHUB_USERNAME/$PROJECT_LC"; fi; echo "IMAGE=$IMAGE"'
+    - 'DESTS="--destination=$IMAGE:$CI_COMMIT_SHORT_SHA --destination=$IMAGE:$CI_COMMIT_REF_SLUG"; [ "$CI_COMMIT_BRANCH" = "$CI_DEFAULT_BRANCH" ] && DESTS="$DESTS --destination=$IMAGE:latest" || true; [ -n "${CI_COMMIT_TAG:-}" ] && DESTS="$DESTS --destination=$IMAGE:$CI_COMMIT_TAG" || true; echo "DESTS=$DESTS"'
+    - 'PLATFORM_FLAG=""; [ -n "$CUSTOM_PLATFORM" ] && PLATFORM_FLAG="--custom-platform=$CUSTOM_PLATFORM" || true; echo "PLATFORM_FLAG=$PLATFORM_FLAG"'
+    - 'CACHE_FLAGS=""; if [ "${CACHE_ENABLED}" = "true" ]; then [ -n "$CACHE_REPO" ] || CACHE_REPO="$IMAGE/cache"; CACHE_FLAGS="--cache=true --cache-repo=$CACHE_REPO"; fi; echo "CACHE_FLAGS=$CACHE_FLAGS"'
+    - 'BA_FLAGS=""; if [ -n "${BUILD_ARGS:-}" ]; then OLDIFS="$IFS"; IFS=,; set -- $BUILD_ARGS; for kv in "$@"; do [ -n "$kv" ] && BA_FLAGS="$BA_FLAGS --build-arg $kv"; done; IFS="$OLDIFS"; fi; echo "BUILD_ARGS=$BA_FLAGS"'
+    - '/kaniko/executor --dockerfile "$DOCKERFILE" --context "$CONTEXT" $PLATFORM_FLAG $CACHE_FLAGS $BA_FLAGS $DESTS'
