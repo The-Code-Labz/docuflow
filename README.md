@@ -1,4 +1,4 @@
-# doc-parser
+# DocuFlow
 
 A fast, local document parsing service that converts text-based documents into structured Markdown and RAG-ready chunks.
 
@@ -21,7 +21,7 @@ For PDFs and EPUBs, structure is detected by calibrating font sizes across the d
 ## Supported formats
 
 | Extension | Engine | How structure is detected |
-|-----------|--------|--------------------------|
+|-----------|--------|-----------------------------|
 | `pdf`, `epub`, `xps` | PyMuPDF | Font size calibration across all spans |
 | `docx` | python-docx | Word heading styles (`Heading 1`, `Heading 2`, etc.) |
 | `md`, `markdown` | regex | `# ` `## ` `### ` prefix matching |
@@ -33,7 +33,7 @@ For PDFs and EPUBs, structure is detected by calibrating font sizes across the d
 ## Architecture
 
 ```
-/home/rag-demo/
+docuflow/
 ├── server/
 │   ├── parser.py       ← core parsing module (pure functions, no I/O)
 │   ├── api.py          ← FastAPI REST server  (port 8765)
@@ -44,7 +44,7 @@ For PDFs and EPUBs, structure is detected by calibrating font sizes across the d
 └── docker-compose.yml
 ```
 
-`parser.py` is the core — both servers import from it. It has zero I/O and no framework dependencies, so it's easy to test and reuse.
+`parser.py` is the core — both servers import from it. Zero I/O, no framework dependencies.
 
 ### Data flow
 
@@ -70,8 +70,6 @@ ParseResult
 
 ### Chunk format
 
-Each chunk is a dict ready to pass to an embedding API:
-
 ```json
 {
   "id": "chunk_00042",
@@ -91,7 +89,6 @@ Each chunk is a dict ready to pass to an embedding API:
 ## Setup
 
 ```bash
-cd /home/rag-demo
 python3 -m venv venv
 source venv/bin/activate
 pip install -r requirements.txt
@@ -113,16 +110,6 @@ MCP SSE       →  http://0.0.0.0:8766/sse
 Swagger docs  →  http://0.0.0.0:8765/docs
 ```
 
-### Individually
-
-```bash
-# FastAPI only
-python3 -m uvicorn server.api:app --host 0.0.0.0 --port 8765
-
-# MCP only
-MCP_HOST=0.0.0.0 MCP_PORT=8766 python3 -m server.mcp_server
-```
-
 ### Docker
 
 ```bash
@@ -142,12 +129,9 @@ docker compose up --build
 | `POST` | `/extract` | File upload → raw text only |
 | `POST` | `/extract/url` | URL → raw text only |
 
-Format is auto-detected from the file extension. Pass `format` in the request body to override.
-
 **Parse a file:**
 ```bash
-curl -X POST http://localhost:8765/parse \
-  -F "file=@my-book.pdf"
+curl -X POST http://localhost:8765/parse -F "file=@my-book.pdf"
 ```
 
 **Parse from URL:**
@@ -157,20 +141,11 @@ curl -X POST http://localhost:8765/parse/url \
   -d '{"url": "https://example.com/book.epub", "title": "My Book"}'
 ```
 
-**Get JSONL chunks (MCP tool):**
-```bash
-curl -X POST http://localhost:8765/parse/url \
-  -H "Content-Type: application/json" \
-  -d '{"url": "https://cdn.discord.com/.../report.pdf"}'
-```
-
-Full interactive docs at `http://localhost:8765/docs`.
-
 ---
 
 ## MCP server
 
-The MCP server runs on port `8766` with SSE transport. Add it to any MCP-compatible client:
+Add to any MCP-compatible client:
 
 ```json
 {
@@ -193,19 +168,6 @@ The MCP server runs on port `8766` with SSE transport. Add it to any MCP-compati
 | `parse_pdf_url` | Alias for `parse_document_url` with `format="pdf"` |
 | `parse_pdf_base64` | Alias for `parse_document_base64` |
 
-### Agent usage example
-
-Once registered, an agent can call:
-
-```
-parse_document_url(
-  url="https://cdn.discordapp.com/attachments/.../book.pdf",
-  title="Own The Day"
-)
-```
-
-And get back the full structured Markdown + all chunks — ready to embed and store.
-
 ---
 
 ## Performance
@@ -220,32 +182,7 @@ Time:       0.694s
 Speed:      575 pages/sec
 ```
 
-PyMuPDF reads the embedded text layer directly — it's not doing OCR. Speed scales linearly with page count. For scanned image PDFs, you'd need a vision model instead.
-
----
-
-## Using parser.py directly
-
-The parser module is importable independently:
-
-```python
-from server.parser import parse_document_bytes, extract_text_bytes
-
-# Parse a PDF
-with open("book.pdf", "rb") as f:
-    result = parse_document_bytes(f.read(), filetype="pdf", title="My Book")
-
-print(result.stats)          # ParseStats(pages_total=399, chunks=248, ...)
-print(result.markdown[:500]) # # My Book\n\n---\n\n## Chapter One...
-print(result.chunks[0])      # {id: "chunk_00000", section: "...", ...}
-
-# Fast raw extraction (no structure)
-with open("book.pdf", "rb") as f:
-    data = extract_text_bytes(f.read(), filetype="pdf")
-
-print(data["words"])       # 123893
-print(data["elapsed_sec"]) # 0.312
-```
+PyMuPDF reads the embedded text layer directly — not OCR. Speed is linear with page count.
 
 ---
 
@@ -255,5 +192,3 @@ print(data["elapsed_sec"]) # 0.312
 |----------|---------|-------------|
 | `MCP_HOST` | `0.0.0.0` | MCP server bind host |
 | `MCP_PORT` | `8766` | MCP server port |
-
-The FastAPI port is set via the `uvicorn` command in `start.sh` or `docker-compose.yml`.

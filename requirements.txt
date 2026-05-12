@@ -4,3 +4,6 @@ uvicorn[standard]
 python-multipart
 httpx
 mcp[cli]
+python-docx
+beautifulsoup4
+lxml
