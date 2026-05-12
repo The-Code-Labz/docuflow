@@ -1,5 +1,6 @@
 """
 mcp_server.py — MCP server for universal document parsing (SSE transport)
+Supports: PDF, EPUB, DOCX, TXT, MD, HTML
 """
 
 import asyncio
@@ -42,7 +43,11 @@ mcp = FastMCP(
 
 
 async def _download(url: str) -> bytes:
-    async with httpx.AsyncClient(timeout=httpx.Timeout(120.0), follow_redirects=True) as client:
+    """Download a file from URL. Generous timeout for large files on slow connections."""
+    async with httpx.AsyncClient(
+        timeout=httpx.Timeout(120.0),
+        follow_redirects=True,
+    ) as client:
         r = await client.get(url, headers={"User-Agent": "DocParser-MCP/2.0"})
         r.raise_for_status()
         return r.content
@@ -69,13 +74,18 @@ def _result_to_dict(result) -> dict:
 
 @mcp.tool()
 async def parse_document_url(url: str, title: str = "", format: str = "") -> dict:
-    """Parse any supported document from a URL into structured Markdown and RAG-ready chunks."""
+    """
+    Parse any supported document from a URL into structured Markdown and RAG-ready chunks.
+    Supported formats: PDF, EPUB, DOCX, TXT, MD, HTML
+    """
     try:
         file_bytes = await _download(url)
     except Exception as e:
         return {"error": f"Failed to download document: {str(e)}"}
+
     ext = format or _ext_from_url(url)
     resolved_title = title or _title_from_url(url)
+
     try:
         result = await asyncio.to_thread(parse_document_bytes, file_bytes, ext, resolved_title)
         return _result_to_dict(result)
@@ -85,13 +95,18 @@ async def parse_document_url(url: str, title: str = "", format: str = "") -> dic
 
 @mcp.tool()
 async def parse_document_base64(content_base64: str, filename: str = "document.pdf") -> dict:
-    """Parse any supported document from base64-encoded bytes."""
+    """
+    Parse any supported document from base64-encoded bytes.
+    Supported formats: PDF, EPUB, DOCX, TXT, MD, HTML (detected from filename extension)
+    """
     try:
         file_bytes = base64.b64decode(content_base64)
     except Exception as e:
         return {"error": f"Invalid base64 content: {str(e)}"}
+
     ext = Path(filename).suffix.lstrip(".").lower() or "pdf"
     title = Path(filename).stem.replace("-", " ").replace("_", " ").title()
+
     try:
         result = await asyncio.to_thread(parse_document_bytes, file_bytes, ext, title)
         return _result_to_dict(result)
@@ -101,12 +116,17 @@ async def parse_document_base64(content_base64: str, filename: str = "document.p
 
 @mcp.tool()
 async def extract_text_url(url: str, format: str = "") -> dict:
-    """Fast raw text extraction from a document URL."""
+    """
+    Fast raw text extraction from a document URL — no structure detection, no chunking.
+    Supported formats: PDF, EPUB, DOCX, TXT, MD, HTML
+    """
     try:
         file_bytes = await _download(url)
     except Exception as e:
         return {"error": f"Failed to download document: {str(e)}"}
+
     ext = format or _ext_from_url(url)
+
     try:
         return await asyncio.to_thread(extract_text_bytes, file_bytes, ext)
     except Exception as e:
@@ -115,13 +135,18 @@ async def extract_text_url(url: str, format: str = "") -> dict:
 
 @mcp.tool()
 async def get_chunks_jsonl(url: str, title: str = "", format: str = "") -> str:
-    """Parse a document from URL and return chunks as JSONL."""
+    """
+    Parse a document from URL and return chunks as JSONL — one JSON object per line.
+    Supported formats: PDF, EPUB, DOCX, TXT, MD, HTML
+    """
     try:
         file_bytes = await _download(url)
     except Exception as e:
         return json.dumps({"error": f"Failed to download: {str(e)}"})
+
     ext = format or _ext_from_url(url)
     resolved_title = title or _title_from_url(url)
+
     try:
         result = await asyncio.to_thread(parse_document_bytes, file_bytes, ext, resolved_title)
         return "\n".join(json.dumps(c, ensure_ascii=False) for c in result.chunks)
