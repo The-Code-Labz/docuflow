@@ -7,6 +7,7 @@ Endpoint: http://<host>:<port>/mcp
 import asyncio
 import base64
 import json
+import re
 import sys
 import os
 from dataclasses import asdict
@@ -23,6 +24,10 @@ _host = os.environ.get("MCP_HOST", "0.0.0.0")
 _port = int(os.environ.get("MCP_PORT", 8766))
 _supported_exts = ", ".join(sorted(FORMAT_MAP.keys()))
 
+# REST API base URL — used by path tools to POST files directly (no base64 overhead).
+# Override via DOCUFLOW_API_URL env var if the API is on a different host.
+_api_url = os.environ.get("DOCUFLOW_API_URL", "http://localhost:8765")
+
 mcp = FastMCP(
     "doc-parser",
     host=_host,
@@ -31,12 +36,19 @@ mcp = FastMCP(
         "Use this server to parse documents (PDF, EPUB, DOCX, TXT, MD, HTML) "
         "into structured Markdown and RAG-ready chunks. "
         "Prefer parse_document_url when you have a URL. "
-        "Use parse_document_path for local files on the server filesystem — avoids base64 overhead entirely. "
+        "Use parse_document_path for local files on the server filesystem — "
+        "POSTs directly to the REST API, no base64 overhead, no truncation risk. "
         "Use parse_document_base64 when you have raw bytes (small files only — large files will be truncated). "
         "Use extract_text_url or extract_text_path for a fast raw text dump without chunking. "
         "Format is auto-detected from the URL/filename extension. "
         f"Supported extensions: {_supported_exts}"
     ),
+)
+
+# UUID prefix pattern — e.g. "7c22eaa0-f27f-4975-8bfd-c519fe2ff7b6__" or "abc123__"
+_UUID_PREFIX = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}__",
+    re.IGNORECASE,
 )
 
 
@@ -51,14 +63,18 @@ def _ext_from_url(url: str) -> str:
     return Path(url.split("?")[0].split("/")[-1]).suffix.lstrip(".").lower() or "pdf"
 
 
+def _clean_title(stem: str) -> str:
+    """Strip UUID prefixes and normalize to a human-readable title."""
+    stem = _UUID_PREFIX.sub("", stem)
+    return stem.replace("-", " ").replace("_", " ").title() or "Document"
+
+
 def _title_from_url(url: str) -> str:
-    name = Path(url.split("?")[0].split("/")[-1]).stem
-    return name.replace("-", " ").replace("_", " ").title() or "Document"
+    return _clean_title(Path(url.split("?")[0].split("/")[-1]).stem)
 
 
 def _title_from_path(path: str) -> str:
-    name = Path(path).stem
-    return name.replace("-", " ").replace("_", " ").title() or "Document"
+    return _clean_title(Path(path).stem)
 
 
 def _result_to_dict(result) -> dict:
@@ -125,25 +141,36 @@ async def get_chunks_jsonl(url: str, title: str = "", format: str = "") -> str:
 @mcp.tool()
 async def parse_document_path(path: str, title: str = "", format: str = "") -> dict:
     """Parse a document from a local filesystem path into structured Markdown and RAG-ready chunks.
-    Use this instead of parse_document_base64 for large files — reads directly from disk,
-    no base64 encoding/decoding overhead or truncation risk.
+    POSTs the file directly to the REST API — no base64 encoding, no truncation risk.
+    Use this instead of parse_document_base64 for large local files.
     Supported: PDF, EPUB, DOCX, TXT, MD, HTML. Format auto-detected from file extension."""
     p = Path(path)
     if not p.exists():
         return {"error": f"File not found: {path}"}
     if not p.is_file():
         return {"error": f"Path is not a file: {path}"}
-    ext = format or p.suffix.lstrip(".").lower()
-    if not ext:
-        return {"error": "Could not determine file format. Pass format= explicitly (e.g. 'pdf')."}
     resolved_title = title or _title_from_path(path)
     try:
         file_bytes = await asyncio.to_thread(p.read_bytes)
     except Exception as e:
         return {"error": f"Failed to read file: {str(e)}"}
     try:
-        result = await asyncio.to_thread(parse_document_bytes, file_bytes, ext, resolved_title)
-        return _result_to_dict(result)
+        async with httpx.AsyncClient(timeout=httpx.Timeout(120.0)) as client:
+            r = await client.post(
+                f"{_api_url}/parse",
+                files={"file": (p.name, file_bytes, "application/octet-stream")},
+            )
+            r.raise_for_status()
+            data = r.json()
+        # Override the title with the cleaned version — API derives it from filename
+        # which may include UUID prefixes from the upload registry.
+        data["title"] = resolved_title
+        # Also fix the title field inside each chunk
+        for chunk in data.get("chunks", []):
+            chunk["doc_title"] = resolved_title
+        return data
+    except httpx.HTTPStatusError as e:
+        return {"error": f"API error {e.response.status_code}: {e.response.text}"}
     except Exception as e:
         return {"error": f"Parse failed: {str(e)}"}
 
@@ -151,21 +178,26 @@ async def parse_document_path(path: str, title: str = "", format: str = "") -> d
 @mcp.tool()
 async def extract_text_path(path: str, format: str = "") -> dict:
     """Fast raw text extraction from a local filesystem path — no structure detection, no chunking.
-    Use for large files where you only need the raw text content."""
+    POSTs the file directly to the REST API. Use for large files where you only need raw text."""
     p = Path(path)
     if not p.exists():
         return {"error": f"File not found: {path}"}
     if not p.is_file():
         return {"error": f"Path is not a file: {path}"}
-    ext = format or p.suffix.lstrip(".").lower()
-    if not ext:
-        return {"error": "Could not determine file format. Pass format= explicitly (e.g. 'pdf')."}
     try:
         file_bytes = await asyncio.to_thread(p.read_bytes)
     except Exception as e:
         return {"error": f"Failed to read file: {str(e)}"}
     try:
-        return await asyncio.to_thread(extract_text_bytes, file_bytes, ext)
+        async with httpx.AsyncClient(timeout=httpx.Timeout(120.0)) as client:
+            r = await client.post(
+                f"{_api_url}/extract",
+                files={"file": (p.name, file_bytes, "application/octet-stream")},
+            )
+            r.raise_for_status()
+            return r.json()
+    except httpx.HTTPStatusError as e:
+        return {"error": f"API error {e.response.status_code}: {e.response.text}"}
     except Exception as e:
         return {"error": f"Extraction failed: {str(e)}"}
 
@@ -182,7 +214,7 @@ async def parse_document_base64(content_base64: str, filename: str = "document.p
     except Exception as e:
         return {"error": f"Invalid base64 content: {str(e)}"}
     ext = Path(filename).suffix.lstrip(".").lower() or "pdf"
-    title = Path(filename).stem.replace("-", " ").replace("_", " ").title()
+    title = _clean_title(Path(filename).stem)
     try:
         result = await asyncio.to_thread(parse_document_bytes, file_bytes, ext, title)
         return _result_to_dict(result)

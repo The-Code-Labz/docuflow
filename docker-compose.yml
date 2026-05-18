@@ -22,9 +22,14 @@ services:
       - PYTHONPATH=/app
       - MCP_HOST=0.0.0.0
       - MCP_PORT=8766
+      # REST API URL — path tools POST files here instead of reading bytes directly.
+      # Uses the internal Docker service name so no external round-trip needed.
+      - DOCUFLOW_API_URL=http://pdf-api:8765
     ports:
       - "8766:8766"
     restart: unless-stopped
     volumes:
       - ./:/app
     working_dir: /app
+    depends_on:
+      - pdf-api
